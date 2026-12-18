@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>InstaAudit AI — SMM-аудит Instagram по ссылке</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
+          colors: {
+            surface: '#0f172a',
+            panel: '#111827'
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+    <!-- Top Header -->
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-fuchsia-500 via-rose-500 to-amber-400 flex items-center justify-center font-extrabold text-white shadow-lg shadow-fuchsia-500/20">
+          IA
+        </div>
+        <div>
+          <h1 class="text-xl font-bold tracking-tight">InstaAudit AI</h1>
+          <p class="text-xs text-slate-400">Аудит Instagram по ссылке • Просмотр Reels • Фильтр правил</p>
+        </div>
+      </div>
+
+      <div id="api-status" class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-400">Проверка ключей…</span>
+      </div>
+    </header>
+
+    <!-- Input Card -->
+    <section class="glass-card rounded-2xl p-6 sm:p-8 mb-8 border border-slate-800/80">
+      <div class="max-w-2xl mb-5">
+        <h2 class="text-2xl sm:text-3xl font-bold tracking-tight mb-2">
+          Вставьте ссылку на блог — получите разбор видео и план роста
+        </h2>
+        <p class="text-sm text-slate-400 leading-relaxed">
+          Без логина и пароля. Сервис читает публичный профиль, скачивает показательные Reels, передаёт их в Gemini на просмотр и даёт рекомендации строго под вашу нишу и правила рекомендаций Instagram.
+        </p>
+      </div>
+
+      <form id="analyze-form" class="flex flex-col sm:flex-row gap-3">
+        <input
+          id="url-input"
+          type="text"
+          placeholder="https://www.instagram.com/username/ или @username"
+          class="flex-1 px-4 py-3.5 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70 focus:border-fuchsia-500 transition text-sm"
+          required
+        />
+        <button
+          id="submit-btn"
+          type="submit"
+          class="px-6 py-3.5 rounded-xl bg-gradient-to-r from-fuchsia-600 to-rose-600 hover:from-fuchsia-500 hover:to-rose-500 font-semibold text-sm text-white shadow-lg shadow-fuchsia-600/20 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+        >
+          Запустить аудит
+        </button>
+      </form>
+
+      <div id="passcode-row" class="hidden mt-3">
+        <input
+          id="passcode-input"
+          type="password"
+          placeholder="Код доступа (ACCESS_PASSCODE)"
+          class="w-full sm:w-72 px-4 py-2.5 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70 text-xs"
+        />
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 mt-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            id="demo-btn"
+            type="button"
+            class="text-xs px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer"
+          >
+            Посмотреть демо-отчёт
+          </button>
+          <span class="text-xs text-slate-500">Демо работает сразу без API-ключей</span>
+        </div>
+
+        <div id="history-wrapper" class="hidden flex items-center gap-2 text-xs">
+          <span class="text-slate-500">История:</span>
+          <select id="history-select" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-300 focus:outline-none">
+          </select>
+        </div>
+      </div>
+
+      <!-- Live Progress -->
+      <div id="progress-box" class="hidden mt-6 pt-5 border-t border-slate-800">
+        <div class="flex items-center justify-between text-xs mb-2">
+          <span id="progress-label" class="text-fuchsia-300 font-medium">Подготовка...</span>
+          <span id="progress-step" class="text-slate-400">0 / 5</span>
+        </div>
+        <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+          <div id="progress-bar" class="h-full bg-gradient-to-r from-fuchsia-500 to-amber-400 transition-all duration-500 rounded-full" style="width: 10%"></div>
+        </div>
+      </div>
+
+      <!-- Error Alert -->
+      <div id="error-box" class="hidden mt-5 p-4 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-200 text-sm"></div>
+    </section>
+
+    <!-- Report Output -->
+    <main id="report-container" class="hidden space-y-6"></main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
