@@ -10,7 +10,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash-lite
       - key: APIFY_ACTOR_ID
         value: apify~instagram-profile-scraper
       - key: MAX_REELS_TO_WATCH
