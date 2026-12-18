@@ -1,6 +1,9 @@
 const HISTORY_KEY = 'instaaudit_history_v1';
 let viewsChartInstance = null;
 let engagementChartInstance = null;
+let apiConfigured = { apify: false, gemini: false };
+let currentReport = null;
+let chatMessages = [];
 
 const el = {
   apiStatus: document.getElementById('api-status'),
@@ -33,6 +36,13 @@ function formatNum(n) {
   return new Intl.NumberFormat('ru-RU').format(Number(n) || 0);
 }
 
+function formatChatText(text) {
+  const escaped = escapeHtml(text);
+  return escaped
+    .replace(/\*\*(.+?)\*\*/g, '<strong class="text-slate-100">$1</strong>')
+    .replace(/\n/g, '<br/>');
+}
+
 function statusPill(label, ok) {
   return `<span class="px-2.5 py-1 rounded-full border ${
     ok
@@ -45,9 +55,13 @@ async function checkHealth() {
   try {
     const res = await fetch('/api/health');
     const data = await res.json();
+    apiConfigured = {
+      apify: Boolean(data.configured?.apify),
+      gemini: Boolean(data.configured?.gemini)
+    };
     el.apiStatus.innerHTML =
-      statusPill('Apify', data.configured?.apify) +
-      statusPill('Gemini', data.configured?.gemini) +
+      statusPill('Apify', apiConfigured.apify) +
+      statusPill('Gemini', apiConfigured.gemini) +
       (data.passcodeRequired ? '<span class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300">Код: вкл</span>' : '');
     if (data.passcodeRequired) el.passcodeRow.classList.remove('hidden');
   } catch {
@@ -120,6 +134,7 @@ function setLoading(isLoading) {
 
 async function runAnalysis(payload) {
   hideError();
+  el.report.classList.add('hidden');
   setLoading(true);
   setProgress(1, 5, 'Подключаюсь к серверу…');
 
@@ -211,9 +226,108 @@ function levelText(level) {
   return map[level] || level;
 }
 
+function renderChatMessages() {
+  const box = document.getElementById('chat-messages');
+  if (!box) return;
+  if (!chatMessages.length) {
+    box.innerHTML = `<div class="text-xs text-slate-400">Задай любой вопрос по разбору — например, попроси переписать хук слабого ролика, предложить 3 варианта шапки или составить план съёмки на неделю.</div>`;
+    return;
+  }
+  box.innerHTML = chatMessages
+    .map((m) => {
+      const isUser = m.role === 'user';
+      return `
+        <div class="flex ${isUser ? 'justify-end' : 'justify-start'}">
+          <div class="max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+            isUser
+              ? 'bg-fuchsia-600/30 border border-fuchsia-500/40 text-slate-100'
+              : 'bg-slate-900 border border-slate-700/80 text-slate-200'
+          }">${formatChatText(m.text)}</div>
+        </div>
+      `;
+    })
+    .join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function sendChatMessage(questionText) {
+  const q = String(questionText || '').trim();
+  if (!q || !currentReport) return;
+
+  const input = document.getElementById('chat-input');
+  const sendBtn = document.getElementById('chat-send-btn');
+  const errorEl = document.getElementById('chat-error');
+
+  if (errorEl) {
+    errorEl.classList.add('hidden');
+    errorEl.textContent = '';
+  }
+
+  chatMessages.push({ role: 'user', text: q });
+  renderChatMessages();
+  if (input) input.value = '';
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.textContent = 'Думаю…';
+  }
+
+  try {
+    const passcode = el.passcodeInput ? el.passcodeInput.value.trim() : '';
+    const historyForApi = chatMessages.slice(0, -1).slice(-12);
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        passcode,
+        report: currentReport,
+        messages: historyForApi,
+        question: q
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || 'Не удалось получить ответ.');
+    }
+    chatMessages.push({ role: 'assistant', text: data.reply });
+    renderChatMessages();
+  } catch (err) {
+    chatMessages.pop();
+    renderChatMessages();
+    if (errorEl) {
+      errorEl.textContent = err.message || 'Ошибка при отправке вопроса.';
+      errorEl.classList.remove('hidden');
+    }
+  } finally {
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.textContent = 'Отправить';
+    }
+  }
+}
+
+function bindChatEvents() {
+  const form = document.getElementById('chat-form');
+  const input = document.getElementById('chat-input');
+  if (form) {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      sendChatMessage(input?.value || '');
+    });
+  }
+  document.querySelectorAll('[data-chat-prompt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      sendChatMessage(btn.getAttribute('data-chat-prompt'));
+    });
+  });
+}
+
 function renderReport(data) {
+  currentReport = data;
+  chatMessages = [];
+
   const { profile, stats, audit, watchedCount, isDemo } = data;
-  const score = Math.max(0, Math.min(100, Number(audit.overallScore || 0)));
+  const viewsAvailable = stats.viewsAvailable !== false && stats.avgViews !== null && stats.avgViews !== undefined;
+  const score = Math.max(0, Math.min(100, Math.round(Number(audit.overallScore || 0))));
   const radius = 44;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference - (score / 100) * circumference;
@@ -234,11 +348,15 @@ function renderReport(data) {
         ? 'Найдены риски рекомендаций'
         : 'Есть точки риска по правилам';
 
+  const demoBannerText = apiConfigured.apify && apiConfigured.gemini
+    ? 'Это демонстрационный отчёт для примера. Вставьте ссылку на свой профиль выше, чтобы запустить реальный разбор.'
+    : 'Это демонстрационный отчёт для проверки интерфейса. Чтобы разбирать реальные блоги, подключите ключи Apify и Gemini в настройках сервера.';
+
   el.report.classList.remove('hidden');
   el.report.innerHTML = `
     ${isDemo ? `
-      <div class="px-4 py-2.5 rounded-xl bg-amber-950/40 border border-amber-500/30 text-amber-200 text-xs flex items-center justify-between gap-2">
-        <span>Это демонстрационный отчёт для проверки интерфейса. Чтобы разбирать реальный блог, добавьте <code>APIFY_TOKEN</code> и <code>GEMINI_API_KEY</code> в <code>.env</code>.</span>
+      <div class="no-print px-4 py-2.5 rounded-xl bg-amber-950/40 border border-amber-500/30 text-amber-200 text-xs flex items-center justify-between gap-2">
+        <span>${escapeHtml(demoBannerText)}</span>
       </div>
     ` : ''}
 
@@ -292,13 +410,13 @@ function renderReport(data) {
       </div>
       <div class="glass-card rounded-xl p-4 border border-slate-800/80">
         <div class="text-xs text-slate-400 mb-1">Ср. просмотры Reels</div>
-        <div class="text-xl font-bold">${formatNum(stats.avgViews)}</div>
-        <div class="text-[11px] text-slate-500 mt-0.5">Медиана: ${formatNum(stats.medianViews)}</div>
+        <div class="text-xl font-bold">${viewsAvailable ? formatNum(stats.avgViews) : 'н/д'}</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">${viewsAvailable ? `Медиана: ${formatNum(stats.medianViews)}` : 'Скрыты в ответе Apify'}</div>
       </div>
       <div class="glass-card rounded-xl p-4 border border-slate-800/80">
         <div class="text-xs text-slate-400 mb-1">Просмотры / База</div>
-        <div class="text-xl font-bold ${stats.viewsToFollowersRatio >= 1 ? 'text-emerald-300' : 'text-amber-300'}">${stats.viewsToFollowersRatio}x</div>
-        <div class="text-[11px] text-slate-500 mt-0.5">Выход в рекомендации</div>
+        <div class="text-xl font-bold ${viewsAvailable && stats.viewsToFollowersRatio >= 1 ? 'text-emerald-300' : 'text-slate-300'}">${viewsAvailable ? `${stats.viewsToFollowersRatio}x` : 'н/д'}</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">${viewsAvailable ? 'Выход в рекомендации' : 'Оценка по лайкам/ER'}</div>
       </div>
       <div class="glass-card rounded-xl p-4 border border-slate-800/80 col-span-2 lg:col-span-1">
         <div class="text-xs text-slate-400 mb-1">Частота и теги</div>
@@ -311,8 +429,10 @@ function renderReport(data) {
     <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
       <div class="glass-card rounded-2xl p-5 border border-slate-800/80">
         <h4 class="text-sm font-semibold mb-1">Просмотры по последним Reels</h4>
-        <p class="text-xs text-slate-400 mb-4">Зелёный — выше медианы, красный — заметная просадка</p>
-        <div class="h-60"><canvas id="viewsChart"></canvas></div>
+        <p class="text-xs text-slate-400 mb-4">${viewsAvailable ? 'Зелёный — выше медианы, красный — заметная просадка' : 'Данные о просмотрах не пришли от Instagram/Apify — сравнивайте публикации по вовлечению справа'}</p>
+        ${viewsAvailable
+          ? '<div class="h-60"><canvas id="viewsChart"></canvas></div>'
+          : '<div class="h-60 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-center text-xs text-slate-400 text-center px-6">Счётчики просмотров недоступны для этой выборки постов. Разбор роликов выполнен по лайкам, комментариям и содержанию видео.</div>'}
       </div>
       <div class="glass-card rounded-2xl p-5 border border-slate-800/80">
         <h4 class="text-sm font-semibold mb-1">Вовлечение (лайки и комментарии)</h4>
@@ -327,15 +447,16 @@ function renderReport(data) {
         <h4 class="text-sm font-semibold">Оценка элементов блога</h4>
         ${breakdownItems.map((item) => {
           const b = audit.breakdown?.[item.key] || { score: 0, comment: '' };
-          const c = scoreColor(b.score);
+          const bScore = Math.max(0, Math.min(100, Math.round(Number(b.score || 0))));
+          const c = scoreColor(bScore);
           return `
             <div>
               <div class="flex justify-between text-xs mb-1">
                 <span class="font-medium text-slate-200">${item.title}</span>
-                <span class="font-bold" style="color:${c}">${b.score}/100</span>
+                <span class="font-bold" style="color:${c}">${bScore}/100</span>
               </div>
               <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mb-1">
-                <div class="h-full rounded-full" style="width:${b.score}%;background:${c}"></div>
+                <div class="h-full rounded-full" style="width:${bScore}%;background:${c}"></div>
               </div>
               <p class="text-xs text-slate-400">${escapeHtml(b.comment)}</p>
             </div>
@@ -403,7 +524,7 @@ function renderReport(data) {
                 }">${v.label === 'top' ? 'Топ' : v.label === 'weak' ? 'Слабый' : 'Средний'}</span>
                 <a href="${escapeHtml(v.url || '#')}" target="_blank" rel="noopener noreferrer" class="text-sm font-semibold hover:text-fuchsia-300 transition">${escapeHtml(v.shortCode)}</a>
               </div>
-              <div class="text-xs text-slate-400">${formatNum(v.views)} просм. • Хук: <strong class="text-slate-100">${escapeHtml(v.hookScore)}/10</strong></div>
+              <div class="text-xs text-slate-400">${v.views !== null && v.views !== undefined && Number(v.views) > 0 ? `${formatNum(v.views)} просм. • ` : ''}Хук: <strong class="text-slate-100">${escapeHtml(v.hookScore)}/10</strong></div>
             </div>
             <div class="text-xs text-slate-300 leading-relaxed">
               <strong class="text-slate-200">Первые 3 секунды:</strong> ${escapeHtml(v.first3Seconds)}
@@ -477,17 +598,62 @@ function renderReport(data) {
       </div>
     </section>
 
-    <div class="flex justify-end gap-3 pb-4">
+    <!-- Follow-up Chat about this Audit -->
+    <section class="no-print glass-card rounded-2xl p-5 border border-fuchsia-500/30 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="text-sm font-semibold text-slate-100">Обсудить отчёт и задать вопросы</h4>
+          <p class="text-xs text-slate-400">Ассистент помнит весь этот разбор профиля @${escapeHtml(profile.username)} и отвечает в рамках правил Instagram</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap gap-2">
+        <button type="button" data-chat-prompt="Перепиши хуки первых 3 секунд для слабого ролика — дай 3 сильных варианта" class="text-[11px] px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition cursor-pointer">
+          Переписать хуки слабого ролика
+        </button>
+        <button type="button" data-chat-prompt="Дай 3 разных варианта шапки профиля под мою нишу" class="text-[11px] px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition cursor-pointer">
+          3 варианта шапки профиля
+        </button>
+        <button type="button" data-chat-prompt="Составь подробный план съёмки Reels на ближайшие 7 дней" class="text-[11px] px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition cursor-pointer">
+          План съёмки на 7 дней
+        </button>
+      </div>
+
+      <div id="chat-messages" class="max-h-80 overflow-y-auto space-y-3 p-3.5 rounded-xl bg-slate-950/60 border border-slate-800"></div>
+
+      <div id="chat-error" class="hidden text-xs text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2"></div>
+
+      <form id="chat-form" class="flex flex-col sm:flex-row gap-2.5">
+        <input
+          id="chat-input"
+          type="text"
+          placeholder="Спросите про любой ролик, метрику или попросите готовый сценарий..."
+          class="flex-1 px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-fuchsia-500/60 text-xs"
+          required
+        />
+        <button
+          id="chat-send-btn"
+          type="submit"
+          class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-fuchsia-600 to-rose-600 hover:from-fuchsia-500 hover:to-rose-500 font-semibold text-xs text-white transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+        >
+          Отправить
+        </button>
+      </form>
+    </section>
+
+    <div class="no-print flex justify-end gap-3 pb-4">
       <button type="button" onclick="window.print()" class="text-xs px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer">
         Печать / Сохранить в PDF
       </button>
     </div>
   `;
 
-  renderCharts(profile.posts || [], stats.medianViews || 0);
+  renderChatMessages();
+  bindChatEvents();
+  renderCharts(profile.posts || [], stats.medianViews || 0, viewsAvailable);
 }
 
-function renderCharts(posts, medianViews) {
+function renderCharts(posts, medianViews, viewsAvailable) {
   if (viewsChartInstance) viewsChartInstance.destroy();
   if (engagementChartInstance) engagementChartInstance.destroy();
 
@@ -498,7 +664,7 @@ function renderCharts(posts, medianViews) {
   const comments = slice.map((p) => Number(p.comments || 0));
 
   const viewsCtx = document.getElementById('viewsChart');
-  if (viewsCtx) {
+  if (viewsCtx && viewsAvailable) {
     viewsChartInstance = new Chart(viewsCtx, {
       type: 'bar',
       data: {
