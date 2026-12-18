@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: instaaudit-ai
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: APIFY_ACTOR_ID
+        value: apify~instagram-profile-scraper
+      - key: MAX_REELS_TO_WATCH
+        value: "3"
+      - key: MAX_VIDEO_MB
+        value: "20"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: APIFY_TOKEN
+        sync: false
+      - key: ACCESS_PASSCODE
+        sync: false
