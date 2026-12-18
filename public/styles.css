@@ -20,8 +20,13 @@ body {
 @media print {
   body {
     background: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
-  #analyze-form, #demo-btn, #history-wrapper, #progress-box {
+  .no-print, #analyze-form, #passcode-row, #demo-btn, #history-wrapper, #progress-box {
     display: none !important;
+  }
+  section {
+    break-inside: avoid;
   }
 }
