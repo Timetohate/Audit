@@ -16,6 +16,7 @@ import {
   uploadVideoToGemini,
   deleteGeminiFile,
   generateJsonAudit,
+  chatAboutAudit,
   buildDemoReport
 } from './lib/gemini.js';
 
@@ -36,7 +37,7 @@ const TMP_DIR = path.join(os.tmpdir(), 'instaaudit-ai');
 const RULES_DIR = path.join(__dirname, 'rules');
 
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 async function listRulesFiles() {
@@ -96,6 +97,50 @@ app.get('/api/health', async (req, res) => {
   });
 });
 
+app.post('/api/chat', async (req, res) => {
+  const { passcode, report, messages, question } = req.body || {};
+
+  if (!question || typeof question !== 'string' || !question.trim()) {
+    return res.status(400).json({ error: 'Введите вопрос по отчёту.' });
+  }
+
+  if (report?.isDemo && !GEMINI_API_KEY) {
+    return res.json({
+      reply: 'Это демо-режим без подключённого Gemini. После запуска реального аудита здесь можно обсудить каждый ролик, переписать хуки и шапку профиля.'
+    });
+  }
+
+  if (!isPasscodeValid(passcode)) {
+    return res.status(403).json({ error: 'Неверный код доступа к сервису.' });
+  }
+
+  if (!GEMINI_API_KEY) {
+    return res.status(503).json({ error: 'Чат временно недоступен: не настроен ключ Gemini.' });
+  }
+
+  if (!report || !report.audit || !report.profile) {
+    return res.status(400).json({ error: 'Сначала выполните аудит профиля.' });
+  }
+
+  try {
+    const rulesText = await loadRulesText();
+    const reply = await chatAboutAudit({
+      profile: report.profile,
+      stats: report.stats,
+      audit: report.audit,
+      messages: Array.isArray(messages) ? messages : [],
+      question: question.trim(),
+      rulesText,
+      apiKey: GEMINI_API_KEY,
+      model: GEMINI_MODEL
+    });
+    return res.json({ reply });
+  } catch (err) {
+    console.error('Ошибка чата:', err);
+    return res.status(500).json({ error: err?.message || 'Не удалось получить ответ.' });
+  }
+});
+
 app.post('/api/analyze', async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -126,7 +171,7 @@ app.post('/api/analyze', async (req, res) => {
   }
 
   if (!isPasscodeValid(passcode)) {
-    sendSse(res, 'error', { message: 'Неверный код доступа к сервису (ACCESS_PASSCODE).' });
+    sendSse(res, 'error', { message: 'Неверный код доступа к сервису.' });
     cleanupResponse();
     return res.end();
   }
@@ -141,11 +186,8 @@ app.post('/api/analyze', async (req, res) => {
   }
 
   if (!APIFY_TOKEN || !GEMINI_API_KEY) {
-    const missing = [];
-    if (!APIFY_TOKEN) missing.push('APIFY_TOKEN');
-    if (!GEMINI_API_KEY) missing.push('GEMINI_API_KEY');
     sendSse(res, 'error', {
-      message: `В настройках облака не заданы переменные: ${missing.join(', ')}. Добавьте их в Dashboard или нажмите «Посмотреть демо-отчёт».`
+      message: 'Сервис временно не настроен. Попробуйте позже или посмотрите демо-отчёт.'
     });
     cleanupResponse();
     return res.end();
@@ -171,7 +213,7 @@ app.post('/api/analyze', async (req, res) => {
     sendSse(res, 'progress', {
       step: 2,
       total: 5,
-      message: `Считаю метрики и отбираю до ${MAX_REELS_TO_WATCH} показательных Reels (лучшие + слабые)...`
+      message: `Считаю метрики и отбираю до ${MAX_REELS_TO_WATCH} показательных Reels...`
     });
 
     const stats = computePublicStats(profile);
