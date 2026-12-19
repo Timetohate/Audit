@@ -1,7 +1,7 @@
 {
   "name": "instaaudit-ai",
-  "version": "1.0.0",
-  "description": "Бесплатный веб-сервис для SMM-аудита Instagram по одной ссылке с просмотром Reels и проверкой правил рекомендаций",
+  "version": "1.1.0",
+  "description": "Веб-сервис для SMM-аудита Instagram (по ссылке и по загруженному видео) с разбором скриншотов Insights, проверкой правил и экспортом в PDF",
   "type": "module",
   "main": "server.js",
   "scripts": {
@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "dotenv": "^16.4.5",
-    "express": "^4.19.2"
+    "express": "^4.19.2",
+    "multer": "^1.4.5-lts.1"
   }
 }

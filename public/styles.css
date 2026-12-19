@@ -17,6 +17,36 @@ body {
   transition: stroke-dashoffset 0.9s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.mode-tab-active {
+  background: linear-gradient(135deg, rgba(192, 38, 211, 0.35), rgba(244, 63, 94, 0.35));
+  color: #f8fafc;
+  border: 1px solid rgba(217, 70, 239, 0.45);
+}
+
+.dropzone.drag-over {
+  border-color: rgba(217, 70, 239, 0.9);
+  background: rgba(192, 38, 211, 0.08);
+}
+
+/* Dedicated PDF export styling */
+.pdf-export-sheet {
+  background: #0b1120;
+  color: #f1f5f9;
+  font-family: 'Inter', system-ui, sans-serif;
+  padding: 28px;
+  width: 760px;
+}
+
+.pdf-card {
+  background: #111827;
+  border: 1px solid #1e293b;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 14px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
 @media print {
   body {
     background: #0f172a !important;

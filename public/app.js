@@ -4,12 +4,23 @@ let engagementChartInstance = null;
 let apiConfigured = { apify: false, gemini: false };
 let currentReport = null;
 let chatMessages = [];
+let activeMode = 'link';
 
 const el = {
   apiStatus: document.getElementById('api-status'),
   form: document.getElementById('analyze-form'),
+  tabLink: document.getElementById('tab-link'),
+  tabVideo: document.getElementById('tab-video'),
+  panelLink: document.getElementById('panel-link'),
+  panelVideo: document.getElementById('panel-video'),
   urlInput: document.getElementById('url-input'),
+  videoInput: document.getElementById('video-input'),
+  videoFileLabel: document.getElementById('video-file-label'),
+  nicheHintInput: document.getElementById('niche-hint-input'),
+  screenshotsInput: document.getElementById('screenshots-input'),
+  screenshotsLabel: document.getElementById('screenshots-label'),
   submitBtn: document.getElementById('submit-btn'),
+  submitVideoBtn: document.getElementById('submit-video-btn'),
   demoBtn: document.getElementById('demo-btn'),
   progressBox: document.getElementById('progress-box'),
   progressLabel: document.getElementById('progress-label'),
@@ -20,7 +31,13 @@ const el = {
   historyWrapper: document.getElementById('history-wrapper'),
   historySelect: document.getElementById('history-select'),
   passcodeRow: document.getElementById('passcode-row'),
-  passcodeInput: document.getElementById('passcode-input')
+  passcodeInput: document.getElementById('passcode-input'),
+  statReach: document.getElementById('stat-reach'),
+  statSaves: document.getElementById('stat-saves'),
+  statShares: document.getElementById('stat-shares'),
+  statWatch: document.getElementById('stat-watch'),
+  statNonFollowers: document.getElementById('stat-nonfollowers'),
+  statFollowers: document.getElementById('stat-followers')
 };
 
 function escapeHtml(value) {
@@ -51,6 +68,40 @@ function statusPill(label, ok) {
   }">${escapeHtml(label)}: ${ok ? 'готов' : 'не задан'}</span>`;
 }
 
+function setMode(mode) {
+  activeMode = mode === 'video' ? 'video' : 'link';
+  if (activeMode === 'video') {
+    el.tabVideo.classList.add('mode-tab-active');
+    el.tabVideo.classList.remove('text-slate-400');
+    el.tabLink.classList.remove('mode-tab-active');
+    el.tabLink.classList.add('text-slate-400');
+    el.panelVideo.classList.remove('hidden');
+    el.panelLink.classList.add('hidden');
+  } else {
+    el.tabLink.classList.add('mode-tab-active');
+    el.tabLink.classList.remove('text-slate-400');
+    el.tabVideo.classList.remove('mode-tab-active');
+    el.tabVideo.classList.add('text-slate-400');
+    el.panelLink.classList.remove('hidden');
+    el.panelVideo.classList.add('hidden');
+  }
+  hideError();
+}
+
+function collectManualStats() {
+  const data = {
+    reach: el.statReach?.value.trim() || '',
+    saves: el.statSaves?.value.trim() || '',
+    shares: el.statShares?.value.trim() || '',
+    avgWatchTime: el.statWatch?.value.trim() || '',
+    nonFollowersPct: el.statNonFollowers?.value.trim() || '',
+    followersCount: el.statFollowers?.value.trim() || '',
+    nicheHint: el.nicheHintInput?.value.trim() || ''
+  };
+  const hasAny = Object.values(data).some((v) => v !== '');
+  return hasAny ? data : null;
+}
+
 async function checkHealth() {
   try {
     const res = await fetch('/api/health');
@@ -64,6 +115,9 @@ async function checkHealth() {
       statusPill('Gemini', apiConfigured.gemini) +
       (data.passcodeRequired ? '<span class="px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300">Код: вкл</span>' : '');
     if (data.passcodeRequired) el.passcodeRow.classList.remove('hidden');
+    if (data.maxVideoMb && el.videoFileLabel) {
+      el.videoFileLabel.textContent = `До ${data.maxVideoMb} МБ • Не тратит лимит Apify`;
+    }
   } catch {
     el.apiStatus.innerHTML = '<span class="px-2.5 py-1 rounded-full bg-rose-950/50 border border-rose-500/40 text-rose-300">Сервер недоступен</span>';
   }
@@ -79,7 +133,7 @@ function loadHistory() {
 }
 
 function saveToHistory(reportData) {
-  if (!reportData || reportData.isDemo) return;
+  if (!reportData || reportData.isDemo || reportData.isDraftVideo) return;
   const history = loadHistory().filter((item) => item.profile?.username !== reportData.profile?.username);
   history.unshift(reportData);
   const trimmed = history.slice(0, 8);
@@ -128,11 +182,57 @@ function setProgress(step, total, message) {
 
 function setLoading(isLoading) {
   el.submitBtn.disabled = isLoading;
+  if (el.submitVideoBtn) {
+    el.submitVideoBtn.disabled = isLoading;
+    el.submitVideoBtn.textContent = isLoading ? 'Анализирую…' : 'Проверить видео';
+  }
   el.demoBtn.disabled = isLoading;
   el.submitBtn.textContent = isLoading ? 'Анализирую…' : 'Запустить аудит';
 }
 
-async function runAnalysis(payload) {
+async function consumeSseResponse(response) {
+  if (!response.ok || !response.body) {
+    throw new Error(`Ошибка соединения с сервером (${response.status}).`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const chunks = buffer.split('\n\n');
+    buffer = chunks.pop() || '';
+
+    for (const chunk of chunks) {
+      const lines = chunk.split('\n');
+      let eventName = 'message';
+      let dataStr = '';
+      for (const line of lines) {
+        if (line.startsWith(':')) continue;
+        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+      }
+      if (!dataStr) continue;
+
+      const data = JSON.parse(dataStr);
+      if (eventName === 'progress') {
+        setProgress(data.step || 1, data.total || 5, data.message || 'Обработка…');
+      } else if (eventName === 'error') {
+        throw new Error(data.message || 'Ошибка при выполнении аудита.');
+      } else if (eventName === 'result') {
+        setProgress(5, 5, 'Готово!');
+        saveToHistory(data);
+        renderReport(data);
+      }
+    }
+  }
+}
+
+async function runJsonAnalysis(payload) {
   hideError();
   el.report.classList.add('hidden');
   setLoading(true);
@@ -144,54 +244,35 @@ async function runAnalysis(payload) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-
-    if (!response.ok || !response.body) {
-      throw new Error(`Ошибка соединения с сервером (${response.status}).`);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      const chunks = buffer.split('\n\n');
-      buffer = chunks.pop() || '';
-
-      for (const chunk of chunks) {
-        const lines = chunk.split('\n');
-        let eventName = 'message';
-        let dataStr = '';
-        for (const line of lines) {
-          if (line.startsWith(':')) continue;
-          if (line.startsWith('event:')) eventName = line.slice(6).trim();
-          if (line.startsWith('data:')) dataStr += line.slice(5).trim();
-        }
-        if (!dataStr) continue;
-
-        const data = JSON.parse(dataStr);
-        if (eventName === 'progress') {
-          setProgress(data.step || 1, data.total || 5, data.message || 'Обработка…');
-        } else if (eventName === 'error') {
-          throw new Error(data.message || 'Ошибка при выполнении аудита.');
-        } else if (eventName === 'result') {
-          setProgress(5, 5, 'Готово!');
-          saveToHistory(data);
-          renderReport(data);
-        }
-      }
-    }
+    await consumeSseResponse(response);
   } catch (err) {
     showError(err.message || 'Не удалось выполнить аудит.');
   } finally {
     setLoading(false);
     setTimeout(() => {
-      if (!el.submitBtn.disabled) {
-        el.progressBox.classList.add('hidden');
-      }
+      if (!el.submitBtn.disabled) el.progressBox.classList.add('hidden');
+    }, 1200);
+  }
+}
+
+async function runUploadAnalysis(formData) {
+  hideError();
+  el.report.classList.add('hidden');
+  setLoading(true);
+  setProgress(1, 5, 'Загружаю файлы на сервер…');
+
+  try {
+    const response = await fetch('/api/analyze-upload', {
+      method: 'POST',
+      body: formData
+    });
+    await consumeSseResponse(response);
+  } catch (err) {
+    showError(err.message || 'Не удалось выполнить анализ.');
+  } finally {
+    setLoading(false);
+    setTimeout(() => {
+      if (!el.submitBtn.disabled) el.progressBox.classList.add('hidden');
     }, 1200);
   }
 }
@@ -224,6 +305,35 @@ function levelText(level) {
     low: 'Низкий приоритет'
   };
   return map[level] || level;
+}
+
+function evidenceBadge(basis) {
+  const map = {
+    confirmed_data: {
+      cls: 'bg-sky-950/60 border-sky-500/40 text-sky-300',
+      label: 'Подтверждено данными'
+    },
+    ai_visual: {
+      cls: 'bg-violet-950/60 border-violet-500/40 text-violet-300',
+      label: 'Визуальная оценка AI'
+    },
+    hypothesis: {
+      cls: 'bg-slate-800 border-slate-700 text-slate-300',
+      label: 'Гипотеза'
+    }
+  };
+  const info = map[basis];
+  if (!info) return '';
+  return `<span class="text-[10px] px-2 py-0.5 rounded-full border ${info.cls}">${info.label}</span>`;
+}
+
+function evidenceLabelPlain(basis) {
+  const map = {
+    confirmed_data: 'Подтверждено данными',
+    ai_visual: 'Визуальная оценка AI',
+    hypothesis: 'Гипотеза'
+  };
+  return map[basis] || '';
 }
 
 function renderChatMessages() {
@@ -305,6 +415,187 @@ async function sendChatMessage(questionText) {
   }
 }
 
+async function downloadDesignedPdf() {
+  if (!currentReport) return;
+  if (typeof html2pdf === 'undefined') {
+    window.print();
+    return;
+  }
+
+  const btn = document.getElementById('download-pdf-btn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Генерирую PDF…';
+  }
+
+  try {
+    const { profile, stats, audit, watchedCount, isDraftVideo, generatedAt, insightsCount, manualStats } = currentReport;
+    const score = Math.max(0, Math.min(100, Math.round(Number(audit.overallScore || 0))));
+    const color = scoreColor(score);
+    const dateStr = new Date(generatedAt || Date.now()).toLocaleDateString('ru-RU');
+    const viewsCanvas = document.getElementById('viewsChart');
+    const engCanvas = document.getElementById('engagementChart');
+    const viewsImg = viewsCanvas ? viewsCanvas.toDataURL('image/png', 1.0) : '';
+    const engImg = engCanvas ? engCanvas.toDataURL('image/png', 1.0) : '';
+
+    const breakdownItems = [
+      { key: 'bio', title: 'Шапка и УТП' },
+      { key: 'visuals', title: 'Визуал и читаемость' },
+      { key: 'hooks', title: 'Хуки (0:00–0:03)' },
+      { key: 'pacing', title: 'Динамика и звук' },
+      { key: 'nicheFit', title: 'Попадание в нишу' }
+    ];
+
+    const viewsAvailable = stats.viewsAvailable !== false && stats.avgViews !== null && stats.avgViews !== undefined;
+    const titleLabel = isDraftVideo ? profile.fullName : `@${profile.username}`;
+    const filename = isDraftVideo
+      ? `instaaudit-draft-${new Date().toISOString().slice(0, 10)}.pdf`
+      : `instaaudit-${profile.username || 'report'}.pdf`;
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'pdf-export-sheet';
+    wrapper.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b;padding-bottom:14px;margin-bottom:18px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div style="width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#d946ef,#f43f5e,#fbbf24);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;color:#fff;">IA</div>
+          <div>
+            <div style="font-size:16px;font-weight:700;color:#f8fafc;">InstaAudit AI</div>
+            <div style="font-size:11px;color:#94a3b8;">SMM-аудит Instagram и Reels • ${escapeHtml(dateStr)}</div>
+          </div>
+        </div>
+        <div style="text-align:right;font-size:11px;color:#94a3b8;">
+          <div>${escapeHtml(titleLabel)}</div>
+          <div>Просмотрено видео: ${formatNum(watchedCount)}</div>
+        </div>
+      </div>
+
+      <div class="pdf-card" style="display:flex;justify-content:space-between;align-items:center;gap:18px;">
+        <div style="flex:1;">
+          <div style="font-size:20px;font-weight:800;color:#f8fafc;margin-bottom:4px;">${escapeHtml(titleLabel)}</div>
+          <div style="font-size:12px;color:#e2e8f0;margin-bottom:6px;">${escapeHtml(audit.niche?.name || '')} — <span style="color:#94a3b8;">${escapeHtml(audit.niche?.subNiche || '')}</span></div>
+          <div style="font-size:11px;color:#cbd5e1;line-height:1.5;">${escapeHtml(audit.scoreSummary || '')}</div>
+          ${(insightsCount > 0 || manualStats) ? `<div style="margin-top:8px;font-size:10px;color:#7dd3fc;">Учтены данные из Instagram Insights</div>` : ''}
+        </div>
+        <div style="min-width:96px;height:96px;border-radius:50%;border:7px solid ${color};display:flex;flex-direction:column;align-items:center;justify-content:center;">
+          <div style="font-size:26px;font-weight:800;color:${color};line-height:1;">${score}</div>
+          <div style="font-size:9px;color:#94a3b8;text-transform:uppercase;margin-top:3px;">из 100</div>
+        </div>
+      </div>
+
+      ${!isDraftVideo ? `
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px;">
+        <div class="pdf-card" style="margin:0;padding:12px;">
+          <div style="font-size:10px;color:#94a3b8;">Подписчики</div>
+          <div style="font-size:16px;font-weight:700;color:#f8fafc;">${formatNum(profile.followersCount)}</div>
+        </div>
+        <div class="pdf-card" style="margin:0;padding:12px;">
+          <div style="font-size:10px;color:#94a3b8;">Публичный ER</div>
+          <div style="font-size:16px;font-weight:700;color:#e879f9;">${stats.erPercent}%</div>
+        </div>
+        <div class="pdf-card" style="margin:0;padding:12px;">
+          <div style="font-size:10px;color:#94a3b8;">Ср. просмотры</div>
+          <div style="font-size:16px;font-weight:700;color:#f8fafc;">${viewsAvailable ? formatNum(stats.avgViews) : 'н/д'}</div>
+        </div>
+        <div class="pdf-card" style="margin:0;padding:12px;">
+          <div style="font-size:10px;color:#94a3b8;">Частота</div>
+          <div style="font-size:16px;font-weight:700;color:#f8fafc;">${stats.postsPerWeek ? `${stats.postsPerWeek}/нед` : 'н/д'}</div>
+        </div>
+      </div>` : ''}
+
+      ${(viewsImg || engImg) ? `
+      <div style="display:grid;grid-template-columns:${viewsImg && engImg ? '1fr 1fr' : '1fr'};gap:12px;margin-bottom:14px;">
+        ${viewsImg ? `<div class="pdf-card" style="margin:0;"><div style="font-size:11px;font-weight:600;margin-bottom:8px;">Просмотры Reels</div><img src="${viewsImg}" style="width:100%;height:auto;"/></div>` : ''}
+        ${engImg ? `<div class="pdf-card" style="margin:0;"><div style="font-size:11px;font-weight:600;margin-bottom:8px;">Вовлечение (лайки и комментарии)</div><img src="${engImg}" style="width:100%;height:auto;"/></div>` : ''}
+      </div>` : ''}
+
+      <div class="pdf-card">
+        <div style="font-size:13px;font-weight:700;margin-bottom:10px;">Оценка элементов</div>
+        ${breakdownItems.map((item) => {
+          const b = audit.breakdown?.[item.key] || { score: 0, comment: '' };
+          const bs = Math.max(0, Math.min(100, Math.round(Number(b.score || 0))));
+          const bc = scoreColor(bs);
+          return `
+            <div style="margin-bottom:9px;">
+              <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:3px;">
+                <span style="font-weight:600;color:#e2e8f0;">${item.title}</span>
+                <span style="font-weight:700;color:${bc};">${bs}/100</span>
+              </div>
+              <div style="width:100%;height:5px;background:#1e293b;border-radius:4px;overflow:hidden;margin-bottom:3px;">
+                <div style="width:${bs}%;height:100%;background:${bc};"></div>
+              </div>
+              <div style="font-size:10px;color:#94a3b8;line-height:1.4;">${escapeHtml(b.comment)}</div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      ${!isDraftVideo ? `
+      <div class="pdf-card">
+        <div style="font-size:13px;font-weight:700;margin-bottom:8px;">Готовый вариант шапки профиля</div>
+        <div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px;font-size:11px;color:#f1f5f9;white-space:pre-wrap;line-height:1.5;">${escapeHtml(audit.bioAudit?.suggestedBio || '')}</div>
+      </div>` : ''}
+
+      <div class="pdf-card">
+        <div style="font-size:13px;font-weight:700;margin-bottom:10px;">Ключевые проблемы и решения</div>
+        ${(audit.diagnosis || []).map((d) => `
+          <div style="border-top:1px solid #1e293b;padding-top:8px;margin-top:8px;">
+            <div style="font-size:11px;font-weight:700;color:#f8fafc;">${escapeHtml(d.title)} <span style="font-weight:400;color:#94a3b8;">(${escapeHtml(levelText(d.severity))}${d.evidenceBasis ? ` • ${escapeHtml(evidenceLabelPlain(d.evidenceBasis))}` : ''})</span></div>
+            <div style="font-size:10px;color:#94a3b8;margin-top:2px;">${escapeHtml(d.evidence)}</div>
+            <div style="font-size:10px;color:#6ee7b7;margin-top:2px;"><strong>Решение:</strong> ${escapeHtml(d.fix)}</div>
+          </div>
+        `).join('')}
+      </div>
+
+      ${(audit.videoReviews || []).length ? `
+      <div class="pdf-card">
+        <div style="font-size:13px;font-weight:700;margin-bottom:8px;">Разбор видео</div>
+        ${audit.videoReviews.map((v) => `
+          <div style="border-top:1px solid #1e293b;padding-top:8px;margin-top:8px;font-size:10px;line-height:1.45;">
+            <div style="font-size:11px;font-weight:700;color:#f8fafc;margin-bottom:2px;">${escapeHtml(v.shortCode)} • Хук ${escapeHtml(v.hookScore)}/10</div>
+            <div style="color:#cbd5e1;"><strong>0:00–0:03:</strong> ${escapeHtml(v.first3Seconds)}</div>
+            <div style="color:#f0abfc;margin-top:2px;"><strong>Правка:</strong> ${escapeHtml(v.exactFix)}</div>
+          </div>
+        `).join('')}
+      </div>` : ''}
+
+      <div class="pdf-card">
+        <div style="font-size:13px;font-weight:700;margin-bottom:6px;">План действий и идеи Reels</div>
+        <div style="font-size:10px;color:#6ee7b7;font-weight:600;margin-bottom:3px;">Быстрые правки (сегодня)</div>
+        <ul style="font-size:10px;color:#cbd5e1;margin:0 0 8px 16px;padding:0;">
+          ${(audit.actionPlan?.quickWins || []).map((s) => `<li style="margin-bottom:2px;">${escapeHtml(s)}</li>`).join('')}
+        </ul>
+        <div style="font-size:10px;color:#f0abfc;font-weight:600;margin-bottom:3px;">Идеи следующих Reels</div>
+        ${(audit.actionPlan?.nextReels || []).map((r) => `
+          <div style="font-size:10px;color:#cbd5e1;margin-bottom:4px;"><strong>${escapeHtml(r.title)}</strong> — Хук: ${escapeHtml(r.hook)}</div>
+        `).join('')}
+      </div>
+
+      <div style="font-size:9px;color:#64748b;text-align:center;margin-top:10px;">
+        Автоматический аудит не заменяет официальную проверку Account Status в Instagram и не гарантирует попадание в рекомендации. • InstaAudit AI
+      </div>
+    `;
+
+    await html2pdf()
+      .set({
+        margin: [6, 6, 6, 6],
+        filename,
+        image: { type: 'jpeg', quality: 0.96 },
+        html2canvas: { scale: 2, backgroundColor: '#0b1120', useCORS: true },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+      })
+      .from(wrapper)
+      .save();
+  } catch (err) {
+    console.error('PDF error:', err);
+    window.print();
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Скачать PDF';
+    }
+  }
+}
+
 function bindChatEvents() {
   const form = document.getElementById('chat-form');
   const input = document.getElementById('chat-input');
@@ -316,16 +607,24 @@ function bindChatEvents() {
   }
   document.querySelectorAll('[data-chat-prompt]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      sendChatMessage(btn.getAttribute('data-chat-prompt'));
+      const prompt = btn.getAttribute('data-chat-prompt');
+      const chatSection = document.getElementById('audit-chat-section');
+      if (chatSection && btn.hasAttribute('data-scroll-chat')) {
+        chatSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      sendChatMessage(prompt);
     });
   });
+
+  const pdfBtn = document.getElementById('download-pdf-btn');
+  if (pdfBtn) pdfBtn.addEventListener('click', downloadDesignedPdf);
 }
 
 function renderReport(data) {
   currentReport = data;
   chatMessages = [];
 
-  const { profile, stats, audit, watchedCount, isDemo } = data;
+  const { profile, stats, audit, watchedCount, isDemo, isDraftVideo, insightsCount, manualStats } = data;
   const viewsAvailable = stats.viewsAvailable !== false && stats.avgViews !== null && stats.avgViews !== undefined;
   const score = Math.max(0, Math.min(100, Math.round(Number(audit.overallScore || 0))));
   const radius = 44;
@@ -349,8 +648,11 @@ function renderReport(data) {
         : 'Есть точки риска по правилам';
 
   const demoBannerText = apiConfigured.apify && apiConfigured.gemini
-    ? 'Это демонстрационный отчёт для примера. Вставьте ссылку на свой профиль выше, чтобы запустить реальный разбор.'
+    ? 'Это демонстрационный отчёт для примера. Вставьте ссылку на свой профиль или загрузите черновик видео выше.'
     : 'Это демонстрационный отчёт для проверки интерфейса. Чтобы разбирать реальные блоги, подключите ключи Apify и Gemini в настройках сервера.';
+
+  const headerTitle = isDraftVideo ? profile.fullName : `@${profile.username}`;
+  const hasInsights = Boolean(insightsCount > 0 || (manualStats && Object.keys(manualStats).length > 0));
 
   el.report.classList.remove('hidden');
   el.report.innerHTML = `
@@ -365,13 +667,15 @@ function renderReport(data) {
       <div class="lg:col-span-2 flex flex-col sm:flex-row gap-4 items-start sm:items-center">
         ${profile.profilePicUrl
           ? `<img src="${escapeHtml(profile.profilePicUrl)}" alt="" class="w-16 h-16 rounded-full object-cover border border-slate-700 shrink-0" />`
-          : `<div class="w-16 h-16 rounded-full bg-gradient-to-br from-fuchsia-600 to-rose-500 flex items-center justify-center text-xl font-bold shrink-0">${escapeHtml((profile.username || 'I')[0].toUpperCase())}</div>`
+          : `<div class="w-16 h-16 rounded-full bg-gradient-to-br from-fuchsia-600 to-rose-500 flex items-center justify-center text-xl font-bold shrink-0">${isDraftVideo ? '▶' : escapeHtml((profile.username || 'I')[0].toUpperCase())}</div>`
         }
         <div class="space-y-2">
           <div class="flex flex-wrap items-center gap-2">
-            <h3 class="text-xl font-bold">@${escapeHtml(profile.username)}</h3>
+            <h3 class="text-xl font-bold">${escapeHtml(headerTitle)}</h3>
             <span class="text-xs px-2.5 py-0.5 rounded-full border ${levelBadge(audit.rulesCheck?.status || 'green')}">${escapeHtml(rulesStatusLabel)}</span>
             <span class="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">Просмотрено видео: ${formatNum(watchedCount)}</span>
+            ${hasInsights ? '<span class="text-xs px-2.5 py-0.5 rounded-full bg-sky-950/60 border border-sky-500/40 text-sky-300">Insights подключены</span>' : ''}
+            ${data.cacheHit ? '<span class="no-print text-xs px-2.5 py-0.5 rounded-full bg-sky-950/60 border border-sky-500/40 text-sky-300">Из кэша • 0 списаний лимита</span>' : ''}
           </div>
           <p class="text-sm text-slate-300 font-medium">${escapeHtml(audit.niche?.name || 'Ниша определяется')} — <span class="text-slate-400 font-normal">${escapeHtml(audit.niche?.subNiche || '')}</span></p>
           <p class="text-xs text-slate-400 leading-relaxed max-w-2xl">${escapeHtml(audit.scoreSummary || '')}</p>
@@ -396,6 +700,7 @@ function renderReport(data) {
       </div>
     </section>
 
+    ${!isDraftVideo ? `
     <!-- Public KPIs -->
     <section class="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
       <div class="glass-card rounded-xl p-4 border border-slate-800/80">
@@ -404,7 +709,7 @@ function renderReport(data) {
         <div class="text-[11px] text-slate-500 mt-0.5">Постов: ${formatNum(profile.postsCount)}</div>
       </div>
       <div class="glass-card rounded-xl p-4 border border-slate-800/80">
-        <div class="text-xs text-slate-400 mb-1">Публичный ER</div>
+        <div class="text-xs text-slate-400 mb-1">Публичный ER по подписчикам</div>
         <div class="text-xl font-bold text-fuchsia-300">${stats.erPercent}%</div>
         <div class="text-[11px] text-slate-500 mt-0.5">Лайки + комменты</div>
       </div>
@@ -439,12 +744,12 @@ function renderReport(data) {
         <p class="text-xs text-slate-400 mb-4">Сравнение реакции аудитории на публикации</p>
         <div class="h-60"><canvas id="engagementChart"></canvas></div>
       </div>
-    </section>
+    </section>` : ''}
 
     <!-- Breakdown & Bio Audit -->
     <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
       <div class="glass-card rounded-2xl p-5 border border-slate-800/80 space-y-4">
-        <h4 class="text-sm font-semibold">Оценка элементов блога</h4>
+        <h4 class="text-sm font-semibold">Оценка элементов</h4>
         ${breakdownItems.map((item) => {
           const b = audit.breakdown?.[item.key] || { score: 0, comment: '' };
           const bScore = Math.max(0, Math.min(100, Math.round(Number(b.score || 0))));
@@ -465,7 +770,7 @@ function renderReport(data) {
       </div>
 
       <div class="glass-card rounded-2xl p-5 border border-slate-800/80 space-y-4">
-        <h4 class="text-sm font-semibold">Аудит шапки профиля</h4>
+        <h4 class="text-sm font-semibold">${isDraftVideo ? 'Сильные стороны и точки роста ролика' : 'Аудит шапки профиля'}</h4>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div class="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/20">
             <div class="font-semibold text-emerald-300 mb-1.5">Сильные стороны</div>
@@ -481,7 +786,7 @@ function renderReport(data) {
           </div>
         </div>
         <div class="p-3.5 rounded-xl bg-slate-900 border border-slate-700/80">
-          <div class="text-[11px] uppercase tracking-wider text-fuchsia-300 font-semibold mb-1.5">Готовый вариант шапки</div>
+          <div class="text-[11px] uppercase tracking-wider text-fuchsia-300 font-semibold mb-1.5">${isDraftVideo ? 'Рекомендуемая подпись / шапка' : 'Готовый вариант шапки'}</div>
           <pre class="text-xs text-slate-200 whitespace-pre-wrap font-sans leading-relaxed">${escapeHtml(audit.bioAudit?.suggestedBio || '')}</pre>
         </div>
       </div>
@@ -489,12 +794,13 @@ function renderReport(data) {
 
     <!-- Diagnosis -->
     <section class="glass-card rounded-2xl p-5 border border-slate-800/80">
-      <h4 class="text-sm font-semibold mb-4">Почему не набираются просмотры</h4>
+      <h4 class="text-sm font-semibold mb-4">${isDraftVideo ? 'Что усилить перед публикацией' : 'Почему не набираются просмотры'}</h4>
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         ${(audit.diagnosis || []).map((d) => `
           <div class="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col gap-2">
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
               <span class="text-[10px] px-2 py-0.5 rounded-full border ${levelBadge(d.severity)}">${escapeHtml(levelText(d.severity))}</span>
+              ${evidenceBadge(d.evidenceBasis)}
             </div>
             <div class="text-sm font-semibold text-slate-100">${escapeHtml(d.title)}</div>
             <p class="text-xs text-slate-400 leading-relaxed">${escapeHtml(d.evidence)}</p>
@@ -521,8 +827,11 @@ function renderReport(data) {
                     : v.label === 'weak'
                       ? 'bg-rose-950/70 text-rose-300 border border-rose-500/40'
                       : 'bg-slate-800 text-slate-300 border border-slate-700'
-                }">${v.label === 'top' ? 'Топ' : v.label === 'weak' ? 'Слабый' : 'Средний'}</span>
-                <a href="${escapeHtml(v.url || '#')}" target="_blank" rel="noopener noreferrer" class="text-sm font-semibold hover:text-fuchsia-300 transition">${escapeHtml(v.shortCode)}</a>
+                }">${v.label === 'top' ? 'Топ' : v.label === 'weak' ? 'Слабый' : isDraftVideo ? 'Черновик' : 'Средний'}</span>
+                ${v.url
+                  ? `<a href="${escapeHtml(v.url)}" target="_blank" rel="noopener noreferrer" class="text-sm font-semibold hover:text-fuchsia-300 transition">${escapeHtml(v.shortCode)}</a>`
+                  : `<span class="text-sm font-semibold">${escapeHtml(v.shortCode)}</span>`
+                }
               </div>
               <div class="text-xs text-slate-400">${v.views !== null && v.views !== undefined && Number(v.views) > 0 ? `${formatNum(v.views)} просм. • ` : ''}Хук: <strong class="text-slate-100">${escapeHtml(v.hookScore)}/10</strong></div>
             </div>
@@ -544,8 +853,16 @@ function renderReport(data) {
                 <ul class="list-disc pl-4 text-slate-400 space-y-0.5">${(v.issues || []).map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>
               </div>
             </div>
-            <div class="pt-2 border-t border-slate-800 text-xs text-fuchsia-300">
-              <strong>Правка:</strong> ${escapeHtml(v.exactFix)}
+            <div class="pt-2 border-t border-slate-800 text-xs text-fuchsia-300 flex flex-col gap-2">
+              <div><strong>Правка:</strong> ${escapeHtml(v.exactFix)}</div>
+              <button
+                type="button"
+                data-scroll-chat="1"
+                data-chat-prompt="Исправь ролик ${escapeHtml(v.shortCode)}: дай готовый новый сценарий, 3 сильных хука (0:00–0:03), текст на экран, текст для озвучки, рекомендации по монтажу и призыв к действию."
+                class="no-print self-start text-[11px] px-3 py-1.5 rounded-lg bg-fuchsia-600/20 hover:bg-fuchsia-600/35 border border-fuchsia-500/40 text-fuchsia-200 transition cursor-pointer"
+              >
+                Исправить этот ролик (сценарий + хуки)
+              </button>
             </div>
           </div>
         `).join('')}
@@ -555,10 +872,11 @@ function renderReport(data) {
     <!-- Instagram Rules Check -->
     <section class="glass-card rounded-2xl p-5 border border-slate-800/80 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h4 class="text-sm font-semibold">Проверка по правилам рекомендаций Instagram</h4>
+        <h4 class="text-sm font-semibold">Проверка потенциальных ограничений рекомендаций</h4>
         <span class="text-xs text-slate-400">${escapeHtml(audit.rulesCheck?.adviceComplianceNote || '')}</span>
       </div>
       <p class="text-xs text-slate-300">${escapeHtml(audit.rulesCheck?.summary || '')}</p>
+      <p class="text-[11px] text-slate-400 bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2">Автоматический аудит не заменяет официальную проверку <strong>Account Status</strong> в настройках Instagram и не гарантирует попадание в рекомендации.</p>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         ${(audit.rulesCheck?.flags || []).map((f) => `
           <div class="p-3 rounded-xl border text-xs ${levelBadge(f.level)}">
@@ -599,11 +917,11 @@ function renderReport(data) {
     </section>
 
     <!-- Follow-up Chat about this Audit -->
-    <section class="no-print glass-card rounded-2xl p-5 border border-fuchsia-500/30 space-y-4">
+    <section id="audit-chat-section" class="no-print glass-card rounded-2xl p-5 border border-fuchsia-500/30 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h4 class="text-sm font-semibold text-slate-100">Обсудить отчёт и задать вопросы</h4>
-          <p class="text-xs text-slate-400">Ассистент помнит весь этот разбор профиля @${escapeHtml(profile.username)} и отвечает в рамках правил Instagram</p>
+          <p class="text-xs text-slate-400">Ассистент помнит весь этот разбор и отвечает в рамках правил Instagram</p>
         </div>
       </div>
 
@@ -641,16 +959,21 @@ function renderReport(data) {
       </form>
     </section>
 
-    <div class="no-print flex justify-end gap-3 pb-4">
+    <div class="no-print flex flex-wrap justify-end gap-3 pb-4">
       <button type="button" onclick="window.print()" class="text-xs px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer">
-        Печать / Сохранить в PDF
+        Печать
+      </button>
+      <button id="download-pdf-btn" type="button" class="text-xs px-4 py-2 rounded-lg bg-gradient-to-r from-fuchsia-600 to-rose-600 hover:from-fuchsia-500 hover:to-rose-500 font-semibold text-white cursor-pointer">
+        Скачать PDF
       </button>
     </div>
   `;
 
   renderChatMessages();
   bindChatEvents();
-  renderCharts(profile.posts || [], stats.medianViews || 0, viewsAvailable);
+  if (!isDraftVideo) {
+    renderCharts(profile.posts || [], stats.medianViews || 0, viewsAvailable);
+  }
 }
 
 function renderCharts(posts, medianViews, viewsAvailable) {
@@ -716,16 +1039,67 @@ function renderCharts(posts, medianViews, viewsAvailable) {
   }
 }
 
+el.tabLink.addEventListener('click', () => setMode('link'));
+el.tabVideo.addEventListener('click', () => setMode('video'));
+
+el.videoInput.addEventListener('change', () => {
+  const file = el.videoInput.files?.[0];
+  if (file) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1);
+    el.videoFileLabel.textContent = `Выбрано: ${file.name} (${mb} МБ)`;
+  }
+});
+
+el.screenshotsInput.addEventListener('change', () => {
+  const count = el.screenshotsInput.files?.length || 0;
+  el.screenshotsLabel.textContent = count > 0
+    ? `Выбрано скриншотов: ${Math.min(count, 3)} шт.`
+    : 'Прикрепить до 3 скриншотов Instagram Insights (PNG/JPG)';
+});
+
 el.form.addEventListener('submit', (e) => {
   e.preventDefault();
-  const url = el.urlInput.value.trim();
-  if (!url) return;
   const passcode = el.passcodeInput ? el.passcodeInput.value.trim() : '';
-  runAnalysis({ url, passcode });
+  const manualStats = collectManualStats();
+  const screenshots = Array.from(el.screenshotsInput.files || []).slice(0, 3);
+
+  if (activeMode === 'video') {
+    const videoFile = el.videoInput.files?.[0];
+    if (!videoFile) {
+      showError('Сначала выберите видеофайл (.mp4, .mov или .webm).');
+      return;
+    }
+    const fd = new FormData();
+    fd.append('mode', 'video');
+    fd.append('passcode', passcode);
+    fd.append('video', videoFile);
+    if (manualStats) fd.append('manualStats', JSON.stringify(manualStats));
+    for (const img of screenshots) fd.append('screenshots', img);
+    runUploadAnalysis(fd);
+    return;
+  }
+
+  const url = el.urlInput.value.trim();
+  if (!url) {
+    showError('Вставьте ссылку на профиль Instagram или @username.');
+    return;
+  }
+
+  if (manualStats || screenshots.length > 0) {
+    const fd = new FormData();
+    fd.append('mode', 'link');
+    fd.append('url', url);
+    fd.append('passcode', passcode);
+    if (manualStats) fd.append('manualStats', JSON.stringify(manualStats));
+    for (const img of screenshots) fd.append('screenshots', img);
+    runUploadAnalysis(fd);
+  } else {
+    runJsonAnalysis({ url, passcode });
+  }
 });
 
 el.demoBtn.addEventListener('click', () => {
-  runAnalysis({ demo: true });
+  runJsonAnalysis({ demo: true });
 });
 
 el.historySelect.addEventListener('change', (e) => {

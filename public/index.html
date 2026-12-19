@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>InstaAudit AI — SMM-аудит Instagram по ссылке</title>
+  <title>InstaAudit AI — SMM-аудит Instagram и Reels</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.2/html2pdf.bundle.min.js"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -34,7 +35,7 @@
         </div>
         <div>
           <h1 class="text-xl font-bold tracking-tight">InstaAudit AI</h1>
-          <p class="text-xs text-slate-400">Аудит Instagram по ссылке • Просмотр Reels • Фильтр правил</p>
+          <p class="text-xs text-slate-400">Аудит профиля • Разбор своего видео • Скрины Insights • PDF</p>
         </div>
       </div>
 
@@ -47,38 +48,97 @@
     <section class="no-print glass-card rounded-2xl p-6 sm:p-8 mb-8 border border-slate-800/80">
       <div class="max-w-2xl mb-5">
         <h2 class="text-2xl sm:text-3xl font-bold tracking-tight mb-2">
-          Вставьте ссылку на блог — получите разбор видео и план роста
+          Вставьте ссылку на блог или загрузите черновик Reels
         </h2>
         <p class="text-sm text-slate-400 leading-relaxed">
-          Без логина и пароля. Сервис читает публичный профиль, скачивает показательные Reels, передаёт их в Gemini на просмотр и даёт рекомендации строго под вашу нишу и правила рекомендаций Instagram.
+          Без логина и пароля. Сервис анализирует профиль или ваше видео до публикации, читает скрины Insights и собирает готовый PDF-отчёт с планом роста.
         </p>
       </div>
 
-      <form id="analyze-form" class="flex flex-col sm:flex-row gap-3">
-        <input
-          id="url-input"
-          type="text"
-          placeholder="https://www.instagram.com/username/ или @username"
-          class="flex-1 px-4 py-3.5 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70 focus:border-fuchsia-500 transition text-sm"
-          required
-        />
-        <button
-          id="submit-btn"
-          type="submit"
-          class="px-6 py-3.5 rounded-xl bg-gradient-to-r from-fuchsia-600 to-rose-600 hover:from-fuchsia-500 hover:to-rose-500 font-semibold text-sm text-white shadow-lg shadow-fuchsia-600/20 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
-        >
-          Запустить аудит
+      <!-- Mode Switcher Tabs -->
+      <div class="inline-flex p-1 rounded-xl bg-slate-900 border border-slate-800 mb-5 text-xs font-medium">
+        <button id="tab-link" type="button" class="mode-tab mode-tab-active px-4 py-2 rounded-lg transition cursor-pointer">
+          Аудит по ссылке
         </button>
-      </form>
-
-      <div id="passcode-row" class="hidden mt-3">
-        <input
-          id="passcode-input"
-          type="password"
-          placeholder="Код доступа"
-          class="w-full sm:w-72 px-4 py-2.5 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70 text-xs"
-        />
+        <button id="tab-video" type="button" class="mode-tab px-4 py-2 rounded-lg transition cursor-pointer text-slate-400 hover:text-slate-200">
+          Своё видео / черновик
+        </button>
       </div>
+
+      <form id="analyze-form" class="space-y-4">
+        <!-- Link Mode Panel -->
+        <div id="panel-link" class="flex flex-col sm:flex-row gap-3">
+          <input
+            id="url-input"
+            type="text"
+            placeholder="https://www.instagram.com/username/ или @username"
+            class="flex-1 px-4 py-3.5 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70 focus:border-fuchsia-500 transition text-sm"
+          />
+          <button
+            id="submit-btn"
+            type="submit"
+            class="px-6 py-3.5 rounded-xl bg-gradient-to-r from-fuchsia-600 to-rose-600 hover:from-fuchsia-500 hover:to-rose-500 font-semibold text-sm text-white shadow-lg shadow-fuchsia-600/20 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            Запустить аудит
+          </button>
+        </div>
+
+        <!-- Video Upload Mode Panel -->
+        <div id="panel-video" class="hidden space-y-3">
+          <label for="video-input" class="dropzone flex flex-col items-center justify-center gap-2 p-6 rounded-xl border-2 border-dashed border-slate-700 bg-slate-900/60 hover:border-fuchsia-500/60 transition cursor-pointer text-center">
+            <span class="text-sm font-medium text-slate-200">Выберите видеофайл (.mp4, .mov, .webm)</span>
+            <span id="video-file-label" class="text-xs text-slate-400">До 20 МБ • Не тратит лимит Apify</span>
+            <input id="video-input" type="file" accept="video/mp4,video/quicktime,video/webm,video/*" class="hidden" />
+          </label>
+          <div class="flex flex-col sm:flex-row gap-3">
+            <input
+              id="niche-hint-input"
+              type="text"
+              placeholder="Ниша или тема ролика (например: похудение без диет, ремонт, бьюти)"
+              class="flex-1 px-4 py-3 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70 text-xs"
+            />
+            <button
+              id="submit-video-btn"
+              type="submit"
+              class="px-6 py-3 rounded-xl bg-gradient-to-r from-fuchsia-600 to-rose-600 hover:from-fuchsia-500 hover:to-rose-500 font-semibold text-sm text-white shadow-lg shadow-fuchsia-600/20 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+            >
+              Проверить видео
+            </button>
+          </div>
+        </div>
+
+        <!-- Collapsible Insights Stats (optional, works in both modes) -->
+        <details class="rounded-xl bg-slate-900/60 border border-slate-800 px-4 py-3">
+          <summary class="text-xs font-medium text-slate-300 cursor-pointer select-none flex items-center justify-between gap-2">
+            <span>Добавить реальную статистику из Insights (необязательно)</span>
+            <span class="text-[11px] text-slate-500">скрины или поля вручную</span>
+          </summary>
+          <div class="mt-4 space-y-3 text-xs">
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <input id="stat-reach" type="text" placeholder="Охват (например: 14 200)" class="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-fuchsia-500" />
+              <input id="stat-saves" type="text" placeholder="Сохранения (например: 185)" class="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-fuchsia-500" />
+              <input id="stat-shares" type="text" placeholder="Репосты (например: 92)" class="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-fuchsia-500" />
+              <input id="stat-watch" type="text" placeholder="Ср. время просм. (11.4 сек)" class="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-fuchsia-500" />
+              <input id="stat-nonfollowers" type="text" placeholder="% неподписчиков (68%)" class="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-fuchsia-500" />
+              <input id="stat-followers" type="text" placeholder="Подписчиков (для видео)" class="px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-fuchsia-500" />
+            </div>
+            <label for="screenshots-input" class="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-slate-950 border border-dashed border-slate-700 hover:border-fuchsia-500/60 cursor-pointer transition">
+              <span id="screenshots-label" class="text-slate-400">Прикрепить до 3 скриншотов Instagram Insights (PNG/JPG)</span>
+              <span class="px-2.5 py-1 rounded-md bg-slate-800 text-slate-200 text-[11px] shrink-0">Выбрать</span>
+              <input id="screenshots-input" type="file" accept="image/png,image/jpeg,image/webp" multiple class="hidden" />
+            </label>
+          </div>
+        </details>
+
+        <div id="passcode-row" class="hidden">
+          <input
+            id="passcode-input"
+            type="password"
+            placeholder="Код доступа"
+            class="w-full sm:w-72 px-4 py-2.5 rounded-xl bg-slate-900/90 border border-slate-700 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-fuchsia-500/70 text-xs"
+          />
+        </div>
+      </form>
 
       <div class="flex flex-wrap items-center justify-between gap-3 mt-4">
         <div class="flex flex-wrap items-center gap-2">
